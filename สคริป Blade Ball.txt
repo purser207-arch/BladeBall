@@ -1,0 +1,565 @@
+-- [[ Roblox Executor • Blade Ball • Client-side • Windows/x64 ]]
+-- Unlock All — extracted 1:1 from VIREX HUB
+-- Entry: __initUnlockAllBackend() → runUnlockAll()
+-- Affects: Shop UI lock removal, SkinChanger, ExplosionChanger, EmoteWheel
+-- Required: ReplicatedStorage.Shared.ReplicatedInstances.Swords, HttpService
+
+local Players           = cloneref(game:GetService("Players"))
+local ReplicatedStorage = cloneref(game:GetService("ReplicatedStorage"))
+local RunService        = cloneref(game:GetService("RunService"))
+local TweenService      = cloneref(game:GetService("TweenService"))
+local UserInputService  = cloneref(game:GetService("UserInputService"))
+local HttpService       = cloneref(game:GetService("HttpService"))
+local CoreGui           = cloneref(game:GetService("CoreGui"))
+
+local LocalPlayer = Players.LocalPlayer
+
+getgenv().skinChanger       = getgenv().skinChanger       or false
+getgenv().swordModel        = getgenv().swordModel        or ""
+getgenv().swordAnimations   = getgenv().swordAnimations   or ""
+getgenv().swordFX           = getgenv().swordFX           or ""
+getgenv().explosionChanger  = getgenv().explosionChanger  or false
+getgenv().explosionFX       = getgenv().explosionFX       or ""
+getgenv().slashName         = getgenv().slashName         or "SlashEffect"
+getgenv().selectedEmote     = getgenv().selectedEmote     or ""
+getgenv().emoteVFXEnabled   = false
+getgenv().emoteLooped       = false
+
+local __unlockAllInit   = false
+local __unlockAllEnable = nil
+
+local function __initUnlockAllBackend()
+    if __unlockAllInit then return true end
+    local ok, err = pcall(function()
+        repeat task.wait() until game:IsLoaded()
+
+        local getgenv          = getgenv
+        local task             = task
+        local RunService       = game:GetService("RunService")
+        local Players          = game:GetService("Players")
+        local LocalPlayer      = Players.LocalPlayer
+        local UserInputService = game:GetService("UserInputService")
+        local TweenService     = game:GetService("TweenService")
+        local ReplicatedStorage= game:GetService("ReplicatedStorage")
+        local HttpService      = game:GetService("HttpService")
+
+        local function getExecutorGlobal(name)
+            if getgenv and getgenv()[name] ~= nil then return getgenv()[name] end
+            if _G and _G[name] ~= nil then return _G[name] end
+            if shared and shared[name] ~= nil then return shared[name] end
+            if getrenv and getrenv()[name] ~= nil then return getrenv()[name] end
+            local value = nil
+            pcall(function()
+                if gethui then
+                    local hui = gethui()
+                    if hui and hui[name] ~= nil then value = hui[name] end
+                end
+            end)
+            if value ~= nil then return value end
+            pcall(function()
+                if getfenv then
+                    local env = getfenv(0)
+                    if env and env[name] ~= nil then value = env[name] end
+                end
+            end)
+            return value
+        end
+
+        -- ── Config persistence ──────────────────────────────────────────────
+        local SKIN_KEY      = "Skin.LastEquippedSword"
+        local EXPLOSION_KEY = "Skin.LastEquippedExplosion"
+        local CONFIG_FILE   = "Azure/auto_config.json"
+
+        local function readAzureConfig()
+            local data = {}
+            pcall(function()
+                if isfile and isfile(CONFIG_FILE) then
+                    local d = HttpService:JSONDecode(readfile(CONFIG_FILE))
+                    if type(d) == "table" then data = d end
+                end
+            end)
+            return data
+        end
+
+        local function writeAzureConfig(data)
+            pcall(function()
+                if isfolder and makefolder and not isfolder("Azure") then makefolder("Azure") end
+                if writefile then writefile(CONFIG_FILE, HttpService:JSONEncode(data or {})) end
+            end)
+        end
+
+        getgenv().saveLastEquippedSword = function(name)
+            if type(name) ~= "string" or name == "" then return end
+            local data = readAzureConfig()
+            data[SKIN_KEY] = name
+            writeAzureConfig(data)
+        end
+
+        getgenv().saveLastEquippedExplosion = function(name)
+            if type(name) ~= "string" or name == "" then return end
+            local data = readAzureConfig()
+            data[EXPLOSION_KEY] = name
+            writeAzureConfig(data)
+        end
+
+        do
+            local cfg          = readAzureConfig()
+            local savedSword   = type(cfg[SKIN_KEY])      == "string" and cfg[SKIN_KEY]      or ""
+            local savedExplosion = type(cfg[EXPLOSION_KEY]) == "string" and cfg[EXPLOSION_KEY] or ""
+            getgenv().skinChanger      = getgenv().skinChanger      or savedSword ~= ""
+            getgenv().swordModel       = (getgenv().swordModel ~= "")       and getgenv().swordModel       or savedSword
+            getgenv().swordAnimations  = (getgenv().swordAnimations ~= "")  and getgenv().swordAnimations  or savedSword
+            getgenv().swordFX          = (getgenv().swordFX ~= "")          and getgenv().swordFX          or savedSword
+            getgenv().explosionChanger = getgenv().explosionChanger or savedExplosion ~= ""
+            getgenv().explosionFX      = (getgenv().explosionFX ~= "")      and getgenv().explosionFX      or savedExplosion
+        end
+
+        -- ── Sword / SkinChanger ─────────────────────────────────────────────
+        task.spawn(function()
+            local rs = game:GetService("ReplicatedStorage")
+            local swordInstancesModule = rs:WaitForChild("Shared",9e9)
+                                           :WaitForChild("ReplicatedInstances",9e9)
+                                           :WaitForChild("Swords",9e9)
+            local swordInstances = require(swordInstancesModule)
+
+            local swordsController = nil
+            task.spawn(function()
+                while task.wait(0.25) and not swordsController do
+                    local ok2, conns = pcall(getconnections, rs.Remotes.FireSwordInfo.OnClientEvent)
+                    if ok2 and conns then
+                        for _, v in ipairs(conns) do
+                            if v.Function and islclosure and islclosure(v.Function) then
+                                local ok3, up = pcall(getupvalues, v.Function)
+                                if ok3 and #up == 1 and type(up[1]) == "table" then
+                                    swordsController = up[1]; break
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+
+            local function getSlashName(swordName)
+                local ok2, sln = pcall(function() return swordInstances:GetSword(swordName) end)
+                return (ok2 and sln and sln.SlashName) or "SlashEffect"
+            end
+
+            local function refreshSlashName()
+                local fx = getgenv().swordFX ~= "" and getgenv().swordFX or getgenv().swordModel
+                getgenv().slashName = fx ~= "" and getSlashName(fx) or "SlashEffect"
+            end
+            refreshSlashName()
+
+            local function setSword()
+                if not getgenv().skinChanger then return end
+                if not LocalPlayer.Character then return end
+                pcall(function()
+                    local f = rawget(swordInstances, "EquipSwordTo")
+                    if type(f) == "function" then
+                        local ups = getupvalues(f)
+                        for i = 1, #ups do
+                            if type(ups[i]) == "boolean" then
+                                setupvalue(f, i, false); break
+                            end
+                        end
+                    end
+                end)
+                pcall(function() swordInstances:EquipSwordTo(LocalPlayer.Character, getgenv().swordModel) end)
+                task.spawn(function()
+                    local attempts = 0
+                    while not swordsController and attempts < 20 do
+                        task.wait(0.5); attempts = attempts + 1
+                    end
+                    if not swordsController then return end
+                    pcall(function()
+                        if swordsController.SetSword then
+                            swordsController:SetSword(
+                                getgenv().swordAnimations ~= "" and getgenv().swordAnimations or getgenv().swordModel
+                            )
+                        end
+                    end)
+                    pcall(function()
+                        local target = getgenv().swordFX ~= "" and getgenv().swordFX or getgenv().swordModel
+                        if rs.Remotes:FindFirstChild("FireSwordInfo") then
+                            rs.Remotes.FireSwordInfo:FireServer(target)
+                        end
+                        if swordsController.currentSword ~= nil then
+                            pcall(function() swordsController.currentSword = target end)
+                        end
+                        if swordsController.SwordFX ~= nil then
+                            pcall(function() swordsController.SwordFX = target end)
+                        end
+                    end)
+                end)
+            end
+
+            -- Hook parry / visual remotes for FX redirect
+            local hookedFuncs = {}
+            task.spawn(function()
+                local remotesToHook = {"ParrySuccessAll","ParryAttempt","ParrySuccess","PlaySound","PlayVisuals"}
+                while task.wait(1) do
+                    for _, remoteName in ipairs(remotesToHook) do
+                        local remote = rs.Remotes:FindFirstChild(remoteName)
+                        if remote and remote:IsA("RemoteEvent") then
+                            local ok2, conns = pcall(getconnections, remote.OnClientEvent)
+                            if ok2 and type(conns) == "table" then
+                                for _, v in ipairs(conns) do
+                                    local func = v.Function
+                                    if func and not hookedFuncs[func] then
+                                        hookedFuncs[func] = true
+                                        v:Disable()
+                                        local targetFunc = func
+                                        remote.OnClientEvent:Connect(function(...)
+                                            local args = {...}
+                                            local isLocal = false
+                                            for _, arg in ipairs(args) do
+                                                if tostring(arg) == LocalPlayer.Name
+                                                or (typeof(arg) == "Instance"
+                                                    and (arg == LocalPlayer.Character or arg == LocalPlayer)) then
+                                                    isLocal = true; break
+                                                end
+                                            end
+                                            if isLocal and getgenv().skinChanger then
+                                                local fx = getgenv().swordFX ~= "" and getgenv().swordFX or getgenv().swordModel
+                                                refreshSlashName()
+                                                local swordFound, slashFound = false, false
+                                                for i, arg in ipairs(args) do
+                                                    if type(arg) == "string" then
+                                                        if fx ~= "" and not slashFound
+                                                        and (arg:match("Slash") or arg == "Default" or arg:match("Effect")) then
+                                                            args[i] = getgenv().slashName
+                                                            slashFound = true
+                                                        elseif fx ~= "" and not swordFound then
+                                                            local isSword = false
+                                                            pcall(function()
+                                                                if rs.Shared.ReplicatedInstances.Swords:FindFirstChild(arg) then
+                                                                    isSword = true
+                                                                end
+                                                            end)
+                                                            if isSword or arg == LocalPlayer:GetAttribute("CurrentlyEquippedSword") then
+                                                                args[i] = fx; swordFound = true
+                                                            end
+                                                        end
+                                                    end
+                                                end
+                                                if fx ~= "" and not slashFound and type(args[1]) == "string" then
+                                                    args[1] = getgenv().slashName
+                                                end
+                                                if fx ~= "" and not swordFound and type(args[3]) == "string" then
+                                                    args[3] = fx
+                                                end
+                                            end
+                                            if setthreadidentity then pcall(setthreadidentity, 2) end
+                                            pcall(targetFunc, unpack(args))
+                                        end)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+
+            getgenv().updateSword = function()
+                refreshSlashName()
+                if getgenv().skinChanger and getgenv().swordModel ~= ""
+                and getgenv().saveLastEquippedSword then
+                    getgenv().saveLastEquippedSword(getgenv().swordModel)
+                end
+                setSword()
+            end
+
+            -- Keep-alive loop
+            task.spawn(function()
+                while task.wait(1) do
+                    if getgenv().skinChanger and getgenv().swordModel ~= "" then
+                        local char = LocalPlayer.Character
+                        if char then
+                            if LocalPlayer:GetAttribute("CurrentlyEquippedSword") ~= getgenv().swordModel then
+                                setSword()
+                            end
+                            if not char:FindFirstChild(getgenv().swordModel) then
+                                setSword()
+                            end
+                            for _, v in pairs(char:GetChildren()) do
+                                if v:IsA("Model") and v.Name ~= getgenv().swordModel then
+                                    v:Destroy()
+                                end
+                                task.wait()
+                            end
+                        end
+                    end
+                end
+            end)
+
+            LocalPlayer.CharacterAdded:Connect(function()
+                if getgenv().skinChanger then
+                    getgenv().skinChanger = false
+                    if getgenv().setSkinChangerToggleUI then getgenv().setSkinChangerToggleUI(false) end
+                    task.wait(2)
+                    getgenv().skinChanger = true
+                    if getgenv().setSkinChangerToggleUI then getgenv().setSkinChangerToggleUI(true) end
+                    task.wait(0.5)
+                    pcall(function() getgenv().updateSword() end)
+                end
+            end)
+        end)
+
+        -- ── Explosion Changer ───────────────────────────────────────────────
+        task.spawn(function()
+            local rs = game:GetService("ReplicatedStorage")
+
+            local function normalizeExplosionName(v)
+                return tostring(v or ""):lower():gsub("[^%w]","")
+            end
+
+            local function getExplosionInstances()
+                local shared = rs:FindFirstChild("Shared")
+                local rep = shared and shared:FindFirstChild("ReplicatedInstances")
+                return rep and rep:FindFirstChild("Explosions")
+            end
+
+            local function getExplosionEffectsFolder()
+                return rs:FindFirstChild("ExplosionEffects")
+            end
+
+            local function findExplosionEquipRemotes()
+                local remotes = {}
+                local store = rs:FindFirstChild("Remotes") and rs.Remotes:FindFirstChild("Store")
+                local function add(r)
+                    if not r then return end
+                    for _, e in ipairs(remotes) do if e == r then return end end
+                    table.insert(remotes, r)
+                end
+                if store then
+                    for _, name in ipairs({
+                        "RequestEquipExplosionFX","RequestEquipExplosion","RequestEquipExplosionEffect",
+                        "RequestEquipExplosionSkin","RequestEquipKillEffect","RequestEquipKillExplosion",
+                    }) do add(store:FindFirstChild(name)) end
+                end
+                if #remotes == 0 then
+                    for _, obj in ipairs(rs:GetDescendants()) do
+                        if (obj:IsA("RemoteFunction") or obj:IsA("RemoteEvent")) then
+                            local k = obj.Name:lower()
+                            if k:find("requestequip",1,true) and k:find("explosion",1,true) then
+                                add(obj)
+                            end
+                        end
+                    end
+                end
+                return remotes
+            end
+
+            getgenv().updateExplosion = function()
+                local name = getgenv().explosionFX
+                if type(name) ~= "string" or name == "" then return false end
+                pcall(function() LocalPlayer:SetAttribute("CurrentlyEquippedExplosion", name) end)
+                pcall(function() LocalPlayer:SetAttribute("EquippedExplosion", name) end)
+                pcall(function() LocalPlayer:SetAttribute("SelectedExplosion", name) end)
+                pcall(function() LocalPlayer:SetAttribute("KillEffect", name) end)
+                if LocalPlayer.Character then
+                    pcall(function() LocalPlayer.Character:SetAttribute("CurrentlyEquippedExplosion", name) end)
+                    pcall(function() LocalPlayer.Character:SetAttribute("KillEffect", name) end)
+                end
+                if getgenv().saveLastEquippedExplosion then
+                    getgenv().saveLastEquippedExplosion(name)
+                end
+                local fired = false
+                for _, remote in ipairs(findExplosionEquipRemotes()) do
+                    for _, args in ipairs({{name},{"Explosion",name},{"ExplosionFX",name},{name,"Explosion"}}) do
+                        local ok2 = pcall(function()
+                            if remote:IsA("RemoteFunction") then remote:InvokeServer(unpack(args))
+                            elseif remote:IsA("RemoteEvent") then remote:FireServer(unpack(args)) end
+                        end)
+                        fired = ok2 or fired
+                    end
+                end
+                return fired
+            end
+
+            getgenv().setExplosionChanger = function(name)
+                if type(name) ~= "string" or name == "" then return false end
+                getgenv().explosionFX = name
+                getgenv().explosionChanger = true
+                return getgenv().updateExplosion()
+            end
+
+            LocalPlayer.CharacterAdded:Connect(function(char)
+                task.wait(0.75)
+                if getgenv().explosionChanger and getgenv().explosionFX ~= "" then
+                    pcall(function() char:SetAttribute("CurrentlyEquippedExplosion", getgenv().explosionFX) end)
+                    pcall(getgenv().updateExplosion)
+                end
+            end)
+        end)
+
+        -- ── Shop UI unlock ──────────────────────────────────────────────────
+        local function setShopButtonText(button, text)
+            if not button then return end
+            for _, obj in ipairs(button:GetDescendants()) do
+                if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+                    obj.Text = text
+                end
+            end
+            if button:IsA("TextButton") then button.Text = text end
+        end
+
+        local function getShopItemName(shop)
+            local name = ""
+            pcall(function()
+                local info  = shop.Holder:FindFirstChild("InfoBG")
+                local label = info and info:FindFirstChild("Namer")
+                if label and label:IsA("TextLabel") then name = label.Text end
+            end)
+            if name == "" then name = getgenv()._azCurrentInfoItem or "" end
+            return name
+        end
+
+        local function getShopItemKind(name)
+            local ok2, isSword = pcall(function()
+                local swords = require(ReplicatedStorage.Shared.ReplicatedInstances.Swords)
+                return swords:GetSword(name) ~= nil
+            end)
+            return ok2 and isSword and "Sword" or "Explosion"
+        end
+
+        local function equipShopItem(shop, button)
+            local itemName = getShopItemName(shop)
+            if itemName == "" or itemName == "Title" then return end
+            local kind = getShopItemKind(itemName)
+            setShopButtonText(button, "Equipped")
+            if kind == "Explosion" then
+                getgenv().explosionFX = itemName
+                getgenv().explosionChanger = true
+                if getgenv().updateExplosion then task.spawn(getgenv().updateExplosion) end
+            else
+                getgenv().swordModel      = itemName
+                getgenv().swordAnimations = itemName
+                getgenv().swordFX         = itemName
+                getgenv().skinChanger     = true
+                if getgenv().updateSword then task.spawn(getgenv().updateSword) end
+            end
+            task.spawn(function()
+                local t = os.clock() + 2.5
+                while button.Parent and os.clock() < t do
+                    setShopButtonText(button, "Equipped"); task.wait(0.05)
+                end
+            end)
+        end
+
+        local function unlockShopCards(shop)
+            if getgenv()._azStandaloneUnlockLoop then return end
+            getgenv()._azStandaloneUnlockLoop = true
+            getgenv().skinChanger      = true
+            getgenv().explosionChanger = true
+            task.spawn(function()
+                while shop.Parent do
+                    local holder = shop:FindFirstChild("Holder")
+                    local pages  = holder and holder:FindFirstChild("Pages")
+                    for _, pageName in ipairs({"Sword","Explosion"}) do
+                        local page = pages and pages:FindFirstChild(pageName)
+                        if page then
+                            local header = page:FindFirstChild("HeaderTitle")
+                            if header then header.Visible = false end
+                            for _, child in ipairs(page:GetDescendants()) do
+                                if child.Name == "Lock" and child:IsA("GuiObject") then
+                                    child.Visible = false
+                                    local card = child.Parent
+                                    if card and card:IsA("GuiObject") then
+                                        card.LayoutOrder = 0
+                                        if card.Parent and card.Parent.Name == "Unowned" then
+                                            local owned = page:FindFirstChild("Owned", true)
+                                            if owned and owned:IsA("GuiObject") then
+                                                card.Parent = owned
+                                            end
+                                        end
+                                        if not card:FindFirstChild("AzureStandaloneItemHook") then
+                                            local tag = Instance.new("BoolValue")
+                                            tag.Name = "AzureStandaloneItemHook"
+                                            tag.Parent = card
+                                            local itemName = card.Name
+                                            local title = card:FindFirstChild("Title",true)
+                                                       or card:FindFirstChild("ItemName",true)
+                                                       or card:FindFirstChild("Name",true)
+                                            if title and title:IsA("TextLabel") then
+                                                itemName = title.Text
+                                            end
+                                            card.InputEnded:Connect(function(input)
+                                                if input.UserInputType == Enum.UserInputType.MouseButton1
+                                                or input.UserInputType == Enum.UserInputType.Touch then
+                                                    getgenv()._azCurrentInfoItem = itemName
+                                                end
+                                            end)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    local info   = holder and holder:FindFirstChild("InfoBG")
+                    local button = info and (info:FindFirstChild("BuyButton") or info:FindFirstChild("EquipButton"))
+                    if not button and info then
+                        for _, child in ipairs(info:GetChildren()) do
+                            if (child:IsA("TextButton") or child:IsA("ImageButton"))
+                            and not child.Name:lower():find("close",1,true) then
+                                button = child; break
+                            end
+                        end
+                    end
+                    if button then
+                        button.Visible = true
+                        if not button:FindFirstChild("AzureStandaloneEquipHook") then
+                            local tag = Instance.new("BoolValue")
+                            tag.Name = "AzureStandaloneEquipHook"
+                            tag.Parent = button
+                            button.MouseButton1Click:Connect(function()
+                                equipShopItem(shop, button)
+                            end)
+                        end
+                        local text = button:IsA("TextButton") and button.Text or ""
+                        if text ~= "Equipped" then setShopButtonText(button, "Equip") end
+                    end
+                    task.wait(0.15)
+                end
+                getgenv()._azStandaloneUnlockLoop = false
+            end)
+        end
+
+        local function enableEverything()
+            local shop = LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("Shop")
+            if shop then
+                unlockShopCards(shop)
+            else
+                task.spawn(function()
+                    local found = LocalPlayer.PlayerGui:WaitForChild("Shop", 15)
+                    if found then unlockShopCards(found) end
+                end)
+            end
+            if getgenv().setBladeBallEmoteUnlock then
+                getgenv().setBladeBallEmoteUnlock(true)
+            else
+                getgenv().emoteVFXEnabled = true
+            end
+        end
+
+        __unlockAllEnable = enableEverything
+    end)
+
+    if ok then
+        __unlockAllInit = true
+        return true
+    else
+        warn("[UnlockAll] backend init failed:", tostring(err))
+        return false
+    end
+end
+
+local function runUnlockAll()
+    if not __initUnlockAllBackend() then return end
+    if type(__unlockAllEnable) == "function" then
+        pcall(__unlockAllEnable)
+    end
+end
+
+-- ── Run ────────────────────────────────────────────────────────────────────
+runUnlockAll()
